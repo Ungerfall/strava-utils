@@ -101,6 +101,7 @@ def main():
         _detail_via_oauth = False
         print("      [info] Not accessible via OAuth — using browser session…")
         if _browser is None:
+            scraper.check_and_warn_session_expiry()
             _browser = BrowserSession().__enter__()
         result = _browser.get_activity_detail(activity_id)
         db.upsert_activity_detail_cache(activity_id, result)
@@ -121,6 +122,7 @@ def main():
                 raise
         nonlocal _browser
         if _browser is None:
+            scraper.check_and_warn_session_expiry()
             _browser = BrowserSession().__enter__()
         result = _browser.get_streams(activity_id, keys)
         db.upsert_activity_streams_cache(activity_id, result)

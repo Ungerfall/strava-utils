@@ -9,6 +9,7 @@ import argparse
 import json
 import math
 import re
+import time
 from html import unescape
 from pathlib import Path
 
@@ -18,8 +19,38 @@ import db
 import strava_client as sc
 
 SESSION_FILE = Path.home() / ".claude" / "strava_playwright_session.json"
+SESSION_MAX_AGE_DAYS = 7  # Warn if session is older than this
 
 RIDE_TYPES = {"Ride", "VirtualRide", "GravelRide", "MountainBikeRide", "EBikeRide"}
+
+
+# ── Session validation ────────────────────────────────────────────────────────
+
+def is_session_stale() -> bool:
+    """Check if saved session is stale (older than SESSION_MAX_AGE_DAYS)."""
+    if not SESSION_FILE.exists():
+        return True
+    age_days = (time.time() - SESSION_FILE.stat().st_mtime) / 86400
+    return age_days > SESSION_MAX_AGE_DAYS
+
+
+def get_session_age_days() -> float | None:
+    """Get the age of the saved session in days, or None if it doesn't exist."""
+    if not SESSION_FILE.exists():
+        return None
+    return (time.time() - SESSION_FILE.stat().st_mtime) / 86400
+
+
+def check_and_warn_session_expiry() -> None:
+    """Print a warning if session is stale and needs refresh."""
+    age = get_session_age_days()
+    if age is None:
+        print("[error] Session file not found. Run: python strava_scraper.py --save-session")
+        return
+    if age > SESSION_MAX_AGE_DAYS:
+        print(f"[warn] Session is {age:.0f} days old (max {SESSION_MAX_AGE_DAYS} days).")
+        print("       Run: python strava_scraper.py --save-session")
+        print()
 
 
 # ── Browser helpers ───────────────────────────────────────────────────────────
@@ -358,8 +389,18 @@ def session_available() -> bool:
 # ── Session management ────────────────────────────────────────────────────────
 
 def save_session() -> None:
-    """Open a visible browser, wait for the user to log in, then save session state."""
+    """Open a visible browser, auto-fill Google credentials, wait for 2FA approval, then save session."""
+    import os
+    from pathlib import Path
+    from dotenv import load_dotenv
     from playwright.sync_api import sync_playwright, Error as PWError
+
+    # Load credentials from .env file
+    env_file = Path.home() / ".strava_session" / ".env"
+    if env_file.exists():
+        load_dotenv(env_file)
+    else:
+        load_dotenv()  # Try loading from current directory or system env
 
     print()
     print("=" * 60)
@@ -367,17 +408,26 @@ def save_session() -> None:
     print("=" * 60)
     print()
     print("A browser window will open at strava.com/login.")
+    print("Google credentials will be filled automatically.")
     print()
-    print("  *** IMPORTANT: do NOT click 'Continue with Google' ***")
-    print("  Google blocks sign-in from automated browsers.")
+    print("  *** IMPORTANT: Approve the login on your phone when prompted ***")
+    print("  Google will send a verification request to your device.")
+    print("  Tap to approve the login.")
     print()
-    print("  Instead, click 'Log In with Email' and enter your")
-    print("  Strava email + password (set one at strava.com/settings")
-    print("  → My Account → Change Password if you have none yet).")
-    print()
-    print("The session is saved automatically when you reach the dashboard.")
+    print("The session is saved automatically after you approve on your phone.")
     print("Waiting up to 3 minutes…")
     print()
+
+    # Get Google credentials from environment variables
+    email = os.getenv("STRAVA_EMAIL")
+    password = os.getenv("STRAVA_PASSWORD")
+
+    if not email or not password:
+        print("[error] STRAVA_EMAIL and STRAVA_PASSWORD not found.")
+        print("        Create ~/.strava_session/.env with:")
+        print("        STRAVA_EMAIL=your@email.com")
+        print("        STRAVA_PASSWORD=yourpassword")
+        return
 
     with sync_playwright() as p:
         browser = _launch_browser_for_login(p)
@@ -385,13 +435,30 @@ def save_session() -> None:
         page = context.new_page()
         page.goto("https://www.strava.com/login")
         try:
+            print("Clicking 'Continue with Google' button...")
+            # Wait for Google button and click it
+            page.wait_for_selector("button:has-text('Continue with Google')", timeout=5_000)
+            page.click("button:has-text('Continue with Google')")
+
+            print("Filling Google email...")
+            # Wait for Google login page and fill email
+            page.wait_for_selector("input[type='email']", timeout=10_000)
+            page.fill("input[type='email']", email)
+            page.press("input[type='email']", "Enter")
+
+            print("Filling Google password...")
+            # Wait for password field and fill it
+            page.wait_for_selector("input[type='password']", timeout=10_000)
+            page.fill("input[type='password']", password)
+            page.press("input[type='password']", "Enter")
+
+            print("Waiting for 2FA approval on your phone...")
             # Wait until Strava redirects to the post-login dashboard.
             page.wait_for_url("**/dashboard**", timeout=180_000)
         except PWError as e:
             if "closed" in str(e).lower():
                 print()
                 print("[error] Browser was closed before reaching the dashboard.")
-                print("        If Google rejected your sign-in, use 'Log In with Email' instead.")
                 return
             raise
         # Let cookies settle after redirect.
