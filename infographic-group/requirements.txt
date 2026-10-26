@@ -4,3 +4,4 @@ matplotlib
 staticmap
 beautifulsoup4
 playwright
+python-dotenv

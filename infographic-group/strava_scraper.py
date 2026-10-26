@@ -393,7 +393,7 @@ def save_session() -> None:
     import os
     from pathlib import Path
     from dotenv import load_dotenv
-    from playwright.sync_api import sync_playwright, Error as PWError
+    from playwright.sync_api import sync_playwright, Error as PWError, TimeoutError as PWTimeout
 
     # Load credentials from .env file
     env_file = Path.home() / ".strava_session" / ".env"
@@ -435,25 +435,27 @@ def save_session() -> None:
         page = context.new_page()
         page.goto("https://www.strava.com/login")
         try:
-            print("Clicking 'Continue with Google' button...")
-            # Wait for Google button and click it
-            page.wait_for_selector("button:has-text('Continue with Google')", timeout=5_000)
-            page.click("button:has-text('Continue with Google')")
+            print("Clicking Google sign-in button...")
+            try:
+                google_button = page.get_by_test_id("google_auth_btn").last
+                google_button.click(timeout=5_000)
+            except PWTimeout:
+                print("Google sign-in button not found; complete sign-in manually in the browser.")
+            else:
+                print("Filling Google email...")
+                email_input = page.locator(
+                    "input[type='email'], input[name='identifier']"
+                ).first
+                email_input.wait_for(state="visible", timeout=10_000)
+                email_input.fill(email)
+                email_input.press("Enter")
 
-            print("Filling Google email...")
-            # Wait for Google login page and fill email
-            page.wait_for_selector("input[type='email']", timeout=10_000)
-            page.fill("input[type='email']", email)
-            page.press("input[type='email']", "Enter")
+                print("Filling Google password...")
+                page.wait_for_selector("input[type='password']", timeout=10_000)
+                page.fill("input[type='password']", password)
+                page.press("input[type='password']", "Enter")
 
-            print("Filling Google password...")
-            # Wait for password field and fill it
-            page.wait_for_selector("input[type='password']", timeout=10_000)
-            page.fill("input[type='password']", password)
-            page.press("input[type='password']", "Enter")
-
-            print("Waiting for 2FA approval on your phone...")
-            # Wait until Strava redirects to the post-login dashboard.
+                print("Waiting for 2FA approval on your phone...")
             page.wait_for_url("**/dashboard**", timeout=180_000)
         except PWError as e:
             if "closed" in str(e).lower():
